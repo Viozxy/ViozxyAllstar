@@ -238,19 +238,22 @@ end
 local hooked = false
 local function installHook()
     if hooked then return end
-    if not hookmetamethod then warn("Executor ไม่รองรับ hookmetamethod - อัดมาโครไม่ได้") return end
+    if not hookfunction then warn("Executor ไม่รองรับ hookfunction - อัดมาโครไม่ได้") return end
     hooked = true
-    local old
-    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        if S.recording or S.learnSkill then
-            local m = getnamecallmethod()
-            if (m=="FireServer" or m=="InvokeServer") and not checkcaller()
-               and typeof(self)=="Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
-                task.spawn(onRemote, self, m, table.pack(...))
+    local function wrap(className, method)
+        local inst = Instance.new(className)
+        local orig = inst[method]
+        local oldf
+        oldf = hookfunction(orig, newcclosure(function(self, ...)
+            if (S.recording or S.learnSkill) and typeof(self) == "Instance" and not checkcaller() then
+                task.spawn(onRemote, self, method, table.pack(...))
             end
-        end
-        return old(self, ...)
-    end))
+            return oldf(self, ...)
+        end))
+        inst:Destroy()
+    end
+    wrap("RemoteEvent", "FireServer")
+    wrap("RemoteFunction", "InvokeServer")
 end
 
 --================= เล่นมาโคร =================--
