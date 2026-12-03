@@ -1,4 +1,4 @@
---// ASTD All-in-One: Macro + Auto Skill + Webhook + Dashboard
+--// ASTD All-in-One v2: Macro + Auto Skill + Webhook + Dashboard
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UIS = game:GetService("UserInputService")
@@ -53,43 +53,50 @@ local function nameMatch(name, list)
     return false
 end
 
--- เงิน
-local moneyObj
+local playerGui = lp:WaitForChild("PlayerGui")
+
+-- เงิน (สแกนไม่เกิน 8 วินาทีต่อครั้ง)
+local moneyObj, lastMoneyScan = nil, 0
 local function findMoney()
-    for _, r in ipairs({lp:FindFirstChild("leaderstats"), lp}) do
+    local roots = {}
+    local ls = lp:FindFirstChild("leaderstats")
+    if ls then table.insert(roots, ls) end
+    table.insert(roots, lp)
+    for _, r in ipairs(roots) do
         for _, c in ipairs(r:GetChildren()) do
             if c:IsA("ValueBase") and nameMatch(c.Name, CFG.moneyNames) and tonumber(c.Value) then return c end
         end
     end
-    for _, g in ipairs(lp.PlayerGui:GetDescendants()) do
+    for _, g in ipairs(playerGui:GetDescendants()) do
         if g:IsA("TextLabel") and nameMatch(g.Name, CFG.moneyNames) and parseNum(g.Text) then return g end
     end
 end
 local function getMoney()
-    if not moneyObj or not moneyObj.Parent then moneyObj = findMoney() end
+    if not (moneyObj and moneyObj.Parent) then
+        moneyObj = nil
+        if os.clock() - lastMoneyScan > 8 then
+            lastMoneyScan = os.clock()
+            moneyObj = findMoney()
+        end
+    end
     if not moneyObj then return 0 end
     if moneyObj:IsA("ValueBase") then return tonumber(moneyObj.Value) or 0 end
     return parseNum(moneyObj.Text) or 0
 end
 
--- Wave
-local waveObj
+-- Wave: หาจากข้อความ "Wave X" บนหน้าจอ (สแกนไม่เกิน 8 วินาทีต่อครั้ง)
+local waveObj, lastWaveScan = nil, 0
 local function getWave()
-    if not waveObj or not waveObj.Parent then
-        for _, root in ipairs({game.ReplicatedStorage, workspace}) do
-            for _, v in ipairs(root:GetDescendants()) do
-                if v:IsA("ValueBase") and v.Name:lower():find("wave") and tonumber(v.Value) then waveObj = v break end
-            end
-            if waveObj then break end
-        end
-        if not waveObj then
-            for _, g in ipairs(lp.PlayerGui:GetDescendants()) do
-                if g:IsA("TextLabel") and g.Name:lower():find("wave") and parseNum(g.Text) then waveObj = g break end
+    if not (waveObj and waveObj.Parent) then
+        waveObj = nil
+        if os.clock() - lastWaveScan > 8 then
+            lastWaveScan = os.clock()
+            for _, g in ipairs(playerGui:GetDescendants()) do
+                if g:IsA("TextLabel") and g.Text:match("^%s*[Ww]ave%s*%d+") then waveObj = g break end
             end
         end
     end
     if not waveObj then return nil end
-    if waveObj:IsA("ValueBase") then return tonumber(waveObj.Value) end
     return parseNum(waveObj.Text)
 end
 
@@ -107,10 +114,11 @@ local function gainsText()
     local out = {}
     for k, v in pairs(snapshot()) do
         local d = v - (startSnap[k] or v)
-        if d ~= 0 then table.insert(out, string.format("%s: %s%d", k, d>0 and "+" or "", d)) end
+        if d ~= 0 then table.insert(out, k..": "..(d>0 and "+" or "")..tostring(math.floor(d))) end
     end
     return #out > 0 and table.concat(out, "\n") or "ยังไม่มี"
 end
+
 --================= Serialize =================--
 local function posOf(i)
     local ok, p = pcall(function() return i:IsA("Model") and i:GetPivot().Position or i.Position end)
@@ -153,7 +161,7 @@ local function findInst(d)
         return best
     end
     local parent = old and old.Parent or resolve(d.path:match("^(.*)%.[^%.]+$") or "")
-    return (parent and search(parent:GetChildren())) or search(workspace:GetDescendants())
+    return (parent and search(parent:GetChildren())) or nil
 end
 local function deser(v)
     if type(v) ~= "table" then return v end
@@ -179,6 +187,7 @@ local function fireAction(a)
     end)
     return true
 end
+
 --================= Webhook =================--
 local req = (syn and syn.request) or http_request or request or (fluxus and fluxus.request)
 local function sendWebhook(title, color)
@@ -206,7 +215,6 @@ end
 
 --================= อัดมาโคร / สอนสกิล =================--
 local function onRemote(remote, method, args)
-    -- โหมดสอนสกิล: จำทุก Remote ที่กด
     if S.learnSkill then
         local a = {remote=remote:GetFullName(), method=method, n=args.n, args={}, interval=S.skillInterval}
         for i = 1, args.n do a.args[i] = ser(args[i]) end
@@ -226,18 +234,23 @@ local function onRemote(remote, method, args)
     if drop > 0 then a.cost = drop end
 end
 
-if hookmetamethod then
+-- ติดตั้งตัวดักจับเฉพาะตอนกด REC / สอนสกิล (ไม่รบกวนเกมตอนไม่ได้ใช้)
+local hooked = false
+local function installHook()
+    if hooked then return end
+    if not hookmetamethod then warn("Executor ไม่รองรับ hookmetamethod - อัดมาโครไม่ได้") return end
+    hooked = true
     local old
     old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local m = getnamecallmethod()
-        if (S.recording or S.learnSkill) and not checkcaller() and (m=="FireServer" or m=="InvokeServer")
-           and typeof(self)=="Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
-            task.spawn(onRemote, self, m, table.pack(...))
+        if S.recording or S.learnSkill then
+            local m = getnamecallmethod()
+            if (m=="FireServer" or m=="InvokeServer") and not checkcaller()
+               and typeof(self)=="Instance" and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
+                task.spawn(onRemote, self, m, table.pack(...))
+            end
         end
         return old(self, ...)
     end))
-else
-    warn("Executor ไม่รองรับ hookmetamethod - อัดมาโครไม่ได้")
 end
 
 --================= เล่นมาโคร =================--
@@ -251,7 +264,6 @@ local function play()
         if not S.playing then break end
         setStatus(string.format("รอ %d/%d ...", i, #macro), Color3.fromRGB(250,200,80))
         while S.playing do
-            -- วาง/อัพ (มีราคา) รอแค่เงินในโหมดเร็วสุด / สกิล (ไม่มีราคา) รอเวลาเสมอ
             local timeOk = (S.mode == "money" and a.cost ~= nil) or (os.clock()-S.t0 >= a.t)
             local moneyOk = (not a.cost) or getMoney() >= a.cost
             if timeOk and moneyOk then break end
@@ -266,6 +278,7 @@ local function play()
     if S.playing then setStatus("จบมาโครรอบนี้", Color3.fromRGB(150,150,255)) end
     S.playing = false
 end
+
 --================= UI =================--
 local function mk(cls, props, parent)
     local o = Instance.new(cls)
@@ -283,7 +296,8 @@ local BG, CARD, ACC = Color3.fromRGB(18,18,28), Color3.fromRGB(30,30,46), Color3
 local RED, GRN, GRY = Color3.fromRGB(220,60,70), Color3.fromRGB(34,170,90), Color3.fromRGB(60,60,90)
 local FULL_H = 450
 
-local main = mk("Frame", {Size=UDim2.new(0,340,0,FULL_H), Position=UDim2.new(0,20,0.5,-FULL_H/2),
+-- เริ่มต้นแบบย่อ อยู่มุมขวาบน ไม่บังช่องยูนิต
+local main = mk("Frame", {Size=UDim2.new(0,340,0,36), Position=UDim2.new(1,-360,0,60),
     BackgroundColor3=BG, BorderSizePixel=0}, gui)
 round(main, 12)
 mk("UIStroke", {Color=ACC, Thickness=1.5, Transparency=0.3}, main)
@@ -291,26 +305,27 @@ mk("UIStroke", {Color=ACC, Thickness=1.5, Transparency=0.3}, main)
 local header = mk("Frame", {Size=UDim2.new(1,0,0,36), BackgroundColor3=ACC, BorderSizePixel=0}, main)
 round(header, 12)
 mk("TextLabel", {Size=UDim2.new(1,-80,1,0), Position=UDim2.new(0,12,0,0), BackgroundTransparency=1,
-    Text="⚔ ASTD Macro Dashboard", TextColor3=Color3.new(1,1,1), Font=Enum.Font.GothamBold,
-    TextSize=15, TextXAlignment=Enum.TextXAlignment.Left}, header)
+    Text="⚔ ASTD Macro (กด + เพื่อเปิด)", TextColor3=Color3.new(1,1,1), Font=Enum.Font.GothamBold,
+    TextSize=13, TextXAlignment=Enum.TextXAlignment.Left}, header)
 
 local body = mk("Frame", {Size=UDim2.new(1,0,1,-36), Position=UDim2.new(0,0,0,40),
-    BackgroundTransparency=1}, main)
+    BackgroundTransparency=1, Visible=false}, main)
 
+local minimized = true
 local function hbtn(text, x, fn)
     local b = mk("TextButton", {Size=UDim2.new(0,28,0,24), Position=UDim2.new(1,x,0,6),
         BackgroundColor3=Color3.fromRGB(0,0,0), BackgroundTransparency=0.7, Text=text,
         TextColor3=Color3.new(1,1,1), Font=Enum.Font.GothamBold, TextSize=14}, header)
     round(b, 6)
-    b.MouseButton1Click:Connect(fn)
+    b.MouseButton1Click:Connect(function() fn(b) end)
 end
-local minimized = false
-hbtn("–", -64, function()
+hbtn("+", -64, function(b)
     minimized = not minimized
     body.Visible = not minimized
     main.Size = minimized and UDim2.new(0,340,0,36) or UDim2.new(0,340,0,FULL_H)
+    b.Text = minimized and "+" or "–"
 end)
-hbtn("×", -32, function() S.playing=false; S.recording=false; S.autoSkill=false; gui:Destroy() end)
+hbtn("×", -32, function() S.playing=false; S.recording=false; S.learnSkill=false; S.autoSkill=false; gui:Destroy() end)
 
 -- ลากหน้าต่าง
 do
@@ -367,10 +382,10 @@ local function btn(text, x, y, w, color, fn)
     b.MouseButton1Click:Connect(function() fn(b) end)
     return b
 end
-
 -- แถว 1: REC / STOP / PLAY
 btn("● REC", 10, 164, 100, RED, function()
     if S.playing then return end
+    installHook()
     S.learnSkill = false
     macro = {}
     S.recording = true
@@ -389,7 +404,7 @@ btn("▶ PLAY", 230, 164, 100, GRN, function()
     if not S.playing and not S.recording then task.spawn(play) end
 end)
 
--- แถว 2: บันทึก / โหลด / ล้าง (รวมมาโครและสกิล)
+-- แถว 2: บันทึก / โหลด / ล้าง
 btn("💾 บันทึก", 10, 204, 100, GRY, function()
     pcall(function()
         writefile(CFG.macroFile, HttpService:JSONEncode(macro))
@@ -435,19 +450,19 @@ local whBox = box(286, 236, "Discord Webhook URL", CFG.webhook)
 whBox.FocusLost:Connect(function() CFG.webhook = whBox.Text; saveSettings() end)
 btn("ทดสอบ", 252, 285, 78, ACC, function() CFG.webhook = whBox.Text; saveSettings(); sendWebhook("🧪 ทดสอบ Webhook") end)
 
-local kwBox = box(324, 320, "คีย์เวิร์ด Remote คั่นด้วย , (เช่น place,upgrade,skill)", table.concat(CFG.keywords, ","))
+local kwBox = box(324, 320, "คีย์เวิร์ด Remote คั่นด้วย ,", table.concat(CFG.keywords, ","))
 kwBox.FocusLost:Connect(function()
     local list = {}
     for w in kwBox.Text:gmatch("[^,%s]+") do table.insert(list, w) end
     if #list > 0 then CFG.keywords = list; saveSettings() end
 end)
-
 -- แถว Auto Skill
 local learnBtn = btn("", 10, 362, 100, GRY, function(b)
     S.learnSkill = not S.learnSkill
     b.Text = S.learnSkill and "🎓 กำลังสอน.." or "🎓 สอนสกิล"
     b.BackgroundColor3 = S.learnSkill and RED or GRY
     if S.learnSkill then
+        installHook()
         S.recording = false
         setStatus("กดสกิลบัฟบนตัวละครได้เลย", Color3.fromRGB(250,200,80))
     else
@@ -478,18 +493,20 @@ end)
 mk("TextLabel", {Size=UDim2.new(1,-20,0,16), Position=UDim2.new(0,10,0,400), BackgroundTransparency=1,
     Text="ช่องขวา = คูลดาวน์สกิล (วินาที)", TextColor3=Color3.fromRGB(110,110,140),
     Font=Enum.Font.Gotham, TextSize=10, TextXAlignment=Enum.TextXAlignment.Left}, body)
+
 --================= ลูปทำงาน =================--
--- อัปเดตหน้าจอ
 task.spawn(function()
     while gui.Parent do
-        local mapT = (S.recording or S.playing) and (os.clock()-S.t0) or 0
-        vTime.Text = fmtTime(mapT)
-        vMoney.Text = tostring(math.floor(getMoney()))
-        vWave.Text = tostring(getWave() or "-")
-        vRuns.Text = tostring(S.runs)
-        lblInfo.Text = string.format("มาโคร: %d | สกิล: %d | Remote: %s | เล่นมา %s",
-            #macro, #autoSkills, S.lastRemote, fmtTime(os.clock()-S.sessionStart))
-        task.wait(0.25)
+        if not minimized then
+            local mapT = (S.recording or S.playing) and (os.clock()-S.t0) or 0
+            vTime.Text = fmtTime(mapT)
+            vMoney.Text = tostring(math.floor(getMoney()))
+            vWave.Text = tostring(getWave() or "-")
+            vRuns.Text = tostring(S.runs)
+            lblInfo.Text = string.format("มาโคร: %d | สกิล: %d | Remote: %s | เล่นมา %s",
+                #macro, #autoSkills, S.lastRemote, fmtTime(os.clock()-S.sessionStart))
+        end
+        task.wait(0.5)
     end
 end)
 
@@ -508,11 +525,11 @@ task.spawn(function()
     end
 end)
 
--- ตรวจจบรอบ (Wave รีเซ็ต) -> นับรอบ + เริ่มมาโครใหม่
+-- ตรวจจบรอบ (Wave รีเซ็ต)
 task.spawn(function()
     local last = getWave()
     while gui.Parent do
-        task.wait(1)
+        task.wait(1.5)
         local w = getWave()
         if w and last and w < last then
             S.runs += 1
